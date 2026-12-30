@@ -12,11 +12,14 @@ venv/
 # Build artifacts
 target/
 *.b64
+!dao_registry/dao_record.b64
 *.wit
 
 # IDE
 .vscode/
 .idea/
+.claude/
+.code-review-graph/
 *.swp
 *.swo
 *~
@@ -38,8 +41,9 @@ secrets*.json
 .env
 .env.*
 
-# Python caches
+# Python & test caches
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
 .coverage
+htmlcov/

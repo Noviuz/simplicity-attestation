@@ -1,0 +1,75 @@
+/*
+ * DAO RECORD (not audited: regtest and testnet only)
+ *
+ * Holds the 1-unit NFT that identifies one DAO.
+ *
+ * Left((doc_hash, sig))  DAO path: publish a new document version. The NFT
+ *                        must return to this same contract.
+ * Right(sig)             Registrar path: signature only. Used to change keys,
+ *                        revoke or recover.
+ *
+ * Layout enforced on the DAO path:
+ *   input 0   the NFT (this input)
+ *   output 0  the NFT, same script, same explicit asset and amount
+ *   output 1  OP_RETURN "SAS" 0x02 0x02 <32-byte document hash>
+ * Other inputs and outputs (fee, change) are free: sig_all_hash covers them.
+ */
+
+fn checksig(pk: Pubkey, sig: Signature) {
+    let msg: u256 = jet::sig_all_hash();
+    jet::bip_0340_verify((pk, msg), sig);
+}
+
+// Confidential values panic here, so the NFT must stay explicit.
+fn explicit(pair: (Asset1, Amount1)) -> (u256, u64) {
+    let (asset, amount): (Asset1, Amount1) = pair;
+    let asset_id: u256 = unwrap_right::<(u1, u256)>(asset);
+    let units: u64 = unwrap_right::<(u1, u256)>(amount);
+    (asset_id, units)
+}
+
+fn nft_returns_to_this_contract() {
+    assert!(jet::eq_32(jet::current_index(), 0));
+    assert!(jet::eq_256(unwrap(jet::output_script_hash(0)), jet::current_script_hash()));
+    let (asset_in, units_in): (u256, u64) = explicit(jet::current_amount());
+    let (asset_out, units_out): (u256, u64) = explicit(unwrap(jet::output_amount(0)));
+    assert!(jet::eq_256(asset_in, asset_out));
+    assert!(jet::eq_64(units_in, units_out));
+}
+
+// scriptPubKey = OP_RETURN PUSH37 "SAS" version=02 type=02 doc_hash
+fn update_event_published(doc_hash: u256) {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x6a255341);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x5302);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x02);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, doc_hash);
+    assert!(jet::eq_256(unwrap(jet::output_script_hash(1)), jet::sha_256_ctx_8_finalize(ctx)));
+}
+
+// Relative lock of 1440 blocks, about one day: the time the registrar has to
+// revoke before a hostile DAO can publish again. jet::check_lock_distance is broken on Elements, so read the
+// sequence directly; consensus enforces it for transaction version >= 2.
+fn previous_version_is_old_enough() {
+    assert!(jet::le_32(2, jet::version()));
+    let lock: Either<Distance, Duration> = unwrap(jet::parse_sequence(jet::current_sequence()));
+    let blocks: Distance = unwrap_left::<Duration>(lock);
+    assert!(jet::le_16(1440, blocks));
+}
+
+fn dao_update(doc_hash: u256, sig: Signature) {
+    nft_returns_to_this_contract();
+    update_event_published(doc_hash);
+    previous_version_is_old_enough();
+    checksig(param::DAO_KEY, sig);
+}
+
+fn main() {
+    match witness::PATH {
+        Left(update: (u256, Signature)) => {
+            let (doc_hash, sig): (u256, Signature) = update;
+            dao_update(doc_hash, sig)
+        },
+        Right(sig: Signature) => checksig(param::REGISTRAR_KEY, sig),
+    }
+}
