@@ -38,10 +38,11 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["sdk*"]
+include = ["sdk*", "dao_registry*"]
 
 [tool.setuptools.package-data]
 sdk = ["py.typed"]
+dao_registry = ["*.simf", "*.b64", "py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
