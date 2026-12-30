@@ -12,6 +12,7 @@ venv/
 # Build artifacts
 target/
 *.b64
+!dao_registry/dao_record.b64
 *.wit
 
 # IDE
