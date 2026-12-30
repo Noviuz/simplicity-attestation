@@ -12,6 +12,7 @@ from dao_registry import (
     Key,
     Prepared,
     Record,
+    contract,
     document_hash,
     prepare_registration,
     prepare_update,
@@ -83,7 +84,7 @@ def test_sign(key_file, request_file, document_file, capsys):
     assert main(["sign", "--key-file", key_file, "--document", document_file, "--yes", str(request_file)]) == 0
     captured = capsys.readouterr()
     assert Prepared.from_json(signed_file(request_file).read_text()).raw()
-    assert "atualizar" in captured.out and SECRET not in captured.out + captured.err
+    assert "update" in captured.out and SECRET not in captured.out + captured.err
 
 
 def test_sign_asks_first(key_file, request_file, document_file, monkeypatch):
@@ -102,7 +103,7 @@ def test_sign_refuses_another_document(key_file, request_file, tmp_path, capsys)
     other = tmp_path / "other.json"
     other.write_bytes(DOCUMENT + b" ")
     assert main(["sign", "--key-file", key_file, "--document", str(other), "--yes", str(request_file)]) == 1
-    assert "documento" in capsys.readouterr().err
+    assert "document" in capsys.readouterr().err
     assert not signed_file(request_file).exists()
 
 
@@ -135,3 +136,60 @@ def test_registration_shows_the_dao_key(tmp_path, key_file, document_file, capsy
     path.write_text(json.dumps(json.loads(p.to_json()), indent=2))
     assert main(["sign", "--key-file", key_file, "--document", document_file, "--yes", str(path)]) == 0
     assert OTHER.public_key in capsys.readouterr().out
+
+
+def test_new_key(tmp_path, capsys):
+    path = tmp_path / "my.key"
+    assert main(["new-key", str(path)]) == 0
+    captured = capsys.readouterr()
+    secret = path.read_text().strip()
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert Key(secret).sec.hex() in captured.out and Key(secret).address(TESTNET) in captured.out
+    assert secret not in captured.out + captured.err
+    assert "copy" in captured.out
+    assert main(["key", "--key-file", str(path)]) == 0
+
+
+def test_new_keys_differ(tmp_path):
+    for name in ("a", "b"):
+        assert main(["new-key", str(tmp_path / name)]) == 0
+    assert (tmp_path / "a").read_text() != (tmp_path / "b").read_text()
+
+
+def test_new_key_never_replaces_a_file(key_file, capsys):
+    assert main(["new-key", key_file]) == 1
+    assert open(key_file).read().strip() == SECRET
+    assert "already exists" in capsys.readouterr().err
+
+
+def test_new_key_does_not_follow_a_link(tmp_path):
+    (tmp_path / "link").symlink_to(tmp_path / "elsewhere")
+    assert main(["new-key", str(tmp_path / "link")]) == 1
+    assert not (tmp_path / "elsewhere").exists()
+
+
+def test_signer_needs_no_simplicity_tool(key_file, request_file, document_file, monkeypatch):
+    def refuse(*args):
+        raise AssertionError("asked hal-simplicity")
+
+    monkeypatch.setattr(contract, "hal", refuse)
+    contract.record_contract.cache_clear()
+    assert main(["sign", "--key-file", key_file, "--document", document_file, "--yes", str(request_file)]) == 0
+    assert signed_file(request_file).exists()
+
+
+def test_messages_are_in_english(key_file, request_file, document_file, tmp_path, capsys):
+    """The people who sign may not read Portuguese."""
+    main(["sign", "--key-file", key_file, "--document", document_file, "--yes", str(request_file)])
+    main(["sign", "--key-file", key_file, "--yes", str(request_file)])
+    main(["sign", "--key-file", str(tmp_path / "missing"), "--document", document_file, "--yes", str(request_file)])
+    captured = capsys.readouterr()
+    assert "fee (sats)" in captured.out and "refused:" in captured.err
+    assert (captured.out + captured.err).replace(str(tmp_path), "").isascii()
+
+
+def test_help_is_in_english(capsys):
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    text = capsys.readouterr().out
+    assert text.isascii() and "new-key" in text

@@ -4,7 +4,7 @@ Registro de DAOs na Liquid: um NFT por DAO, preso em um contrato Simplicity com 
 
 **Sem auditoria.** Só regtest e testnet: `Network` recusa a mainnet.
 
-Precisa de Python 3.11+ e do `hal-simplicity` no PATH (ou em `DAO_REGISTRY_HAL`), inclusive na máquina que assina. Testado com o [fork fixado no commit `ace51b3`](https://github.com/brunocapelao/hal-simplicity/commit/ace51b3aca1e3d935e7820d8e7bff8034f9f8c56) em linux/amd64 e com a compilação local no macOS. Compilado para linux/arm64, ele não consegue preparar as transações.
+Precisa de Python 3.11+. **Preparar, conferir, assinar e verificar usam só Python.** O `hal-simplicity`, no PATH ou em `DAO_REGISTRY_HAL`, só é necessário em quem monta a transação final para enviar (`raw()`), normalmente o servidor. Testado com o [fork fixado no commit `ace51b3`](https://github.com/brunocapelao/hal-simplicity/commit/ace51b3aca1e3d935e7820d8e7bff8034f9f8c56) em linux/amd64 e com a compilação local no macOS. Compilado para linux/arm64, ele não consegue montar as transações.
 
 ## Como funciona
 
@@ -45,17 +45,31 @@ r.state                                             # ATIVA, REVOGADA, INVALIDA 
 
 ## Assinar sem escrever código
 
-Na máquina que tem a chave, com o arquivo da chave em modo 600:
+Na máquina que vai guardar a chave, com o [uv](https://docs.astral.sh/uv/getting-started/installation/) instalado e o commit desejado no lugar de `COMMIT`:
 
 ```bash
-python -m dao_registry key --key-file dao.key
+uv tool install https://github.com/Noviuz/simplicity-attestation/archive/COMMIT.zip
 ```
+
+Crie a chave em um arquivo novo. O comando nunca sobrescreve um arquivo nem mostra a chave privada; imprime só a chave pública e o endereço da taxa:
 
 ```bash
-python -m dao_registry sign --key-file dao.key --document documento.json pedido.json
+dao-registry new-key my.key
 ```
 
-O comando mostra o que a transação faz, confere se o documento é o publicado, pergunta e grava `pedido.signed.json`. `python -m dao_registry login --key-file dao.key desafio.txt` prova a posse da chave para um servidor. Sem `--key-file`, a chave é pedida com entrada oculta.
+Guarde uma cópia do arquivo offline. Para ver de novo os dados públicos:
+
+```bash
+dao-registry key --key-file my.key
+```
+
+Para assinar um pedido:
+
+```bash
+dao-registry sign --key-file my.key --document documento.json pedido.json
+```
+
+O comando mostra o que a transação faz, confere se o documento é o publicado, pergunta e grava `pedido.signed.json`. `dao-registry login --key-file my.key desafio.txt` prova a posse da chave para um servidor. Sem `--key-file`, a chave é pedida com entrada oculta. As mensagens são em inglês, como no site. Sem instalar, `python -m dao_registry` faz o mesmo. No Windows, ainda não testado, o arquivo da chave só tem a proteção da pasta do usuário.
 
 | Operação | Assinam |
 |---|---|
@@ -76,6 +90,8 @@ O comando mostra o que a transação faz, confere se o documento é o publicado,
 - **`asset_contract`** coloca o NFT no registro oficial de ativos. Só dá para escolher no registro.
 
 `dao_record.b64` é o `dao_record.simf` já compilado, com as chaves encaixadas depois. Não recompile: outro programa muda o endereço dos registros. Um teste confere que os dois arquivos correspondem.
+
+`dao_record.path` tem os hashes que ligam cada chave à raiz desse programa. Com eles, `cmr.py` calcula o endereço sem ferramenta externa, e os testes comparam o resultado com o `hal-simplicity` em chaves sorteadas. As duas chaves precisam ser diferentes: com chaves iguais, a rede recusaria o programa e o NFT ficaria preso.
 
 ## Testes
 

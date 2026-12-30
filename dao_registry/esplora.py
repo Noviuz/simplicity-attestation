@@ -32,13 +32,13 @@ class Esplora:
     def tx(self, txid: str) -> dict:
         found = dict(self._get(f"tx/{txid}"))
         if found["txid"] != txid:
-            raise ValueError("a API devolveu outra transação")
+            raise ValueError("the API returned another transaction")
         return found
 
     def outspend(self, txid: str, vout: int) -> dict:
         found = dict(self._get(f"tx/{txid}/outspend/{vout}"))
         if not isinstance(found["spent"], bool):
-            raise ValueError("resposta inesperada da API")
+            raise ValueError("unexpected answer from the API")
         return found
 
     def coins(self, address: str, script: str, network: Network) -> list[Coin]:
@@ -54,6 +54,6 @@ class Esplora:
         """Broadcast a signed transaction. Returns its txid."""
         response = requests.post(f"{self.url}/tx", data=raw, timeout=self.timeout)
         if response.status_code == 400:
-            raise Rejected(f"transação recusada: {response.text[:300]}")
+            raise Rejected(f"transaction refused: {response.text[:300]}")
         response.raise_for_status()
         return str(response.text.strip())

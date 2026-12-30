@@ -211,7 +211,17 @@ def test_document_hash_is_the_ipfs_address():
         document_hash(bytes(256 * 1024 + 1))
 
 
-def test_missing_tool_is_unknown(monkeypatch):
-    chain = FakeChain().add([nft(contract()), event(r.change_keys_event(Key(os.urandom(32)).public_key, REG))])
+def test_verifying_needs_no_simplicity_tool(monkeypatch):
     monkeypatch.setenv("DAO_REGISTRY_HAL", "/no/such/tool")
+    r.record_contract.cache_clear()
+    assert check(FakeChain().add(update(D2))).state is State.ACTIVE
+
+
+def test_broken_installation_is_unknown(monkeypatch):
+    """It says nothing against the DAO."""
+    def missing(*keys):
+        raise FileNotFoundError("dao_record.path")
+
+    chain = FakeChain()
+    monkeypatch.setattr(r, "record_contract", missing)
     assert check(chain).state is State.UNKNOWN

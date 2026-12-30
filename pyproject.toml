@@ -37,12 +37,15 @@ dev = [
     "mypy>=1.0.0",
 ]
 
+[project.scripts]
+dao-registry = "dao_registry.__main__:main"
+
 [tool.setuptools.packages.find]
 include = ["sdk*", "dao_registry*"]
 
 [tool.setuptools.package-data]
 sdk = ["py.typed"]
-dao_registry = ["*.simf", "*.b64", "py.typed"]
+dao_registry = ["*.simf", "*.b64", "*.path", "py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

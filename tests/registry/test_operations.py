@@ -39,15 +39,15 @@ def registration(**kw):
 
 def operations():
     return {
-        "registrar": registration(),
-        "atualizar": prepare_update(TESTNET, RECORD, DOC, coin()),
-        "trocar_chave": prepare_key_change(TESTNET, RECORD, coin(), new_dao_key=STRANGER.public_key),
-        "revogar": prepare_revocation(TESTNET, RECORD, 4, coin()),
+        "register": registration(),
+        "update": prepare_update(TESTNET, RECORD, DOC, coin()),
+        "change_key": prepare_key_change(TESTNET, RECORD, coin(), new_dao_key=STRANGER.public_key),
+        "revoke": prepare_revocation(TESTNET, RECORD, 4, coin()),
     }
 
 
-SIGNERS = {"registrar": [WALLET], "atualizar": [DAO, PAYER], "trocar_chave": [REGISTRAR, PAYER],
-           "revogar": [REGISTRAR, PAYER]}
+SIGNERS = {"register": [WALLET], "update": [DAO, PAYER], "change_key": [REGISTRAR, PAYER],
+           "revoke": [REGISTRAR, PAYER]}
 
 
 @pytest.mark.parametrize("action", SIGNERS)
@@ -55,7 +55,7 @@ def test_each_signer_on_a_separate_machine(action):
     prepared = operations()[action]
     assert prepared.review().action == action
     for key in SIGNERS[action]:
-        with pytest.raises(ValueError, match="falta assinar"):
+        with pytest.raises(ValueError, match="still has to sign"):
             prepared.raw()
         prepared = Prepared.from_json(prepared.sign(key).to_json())
     raw = LTransaction.parse(bytes.fromhex(prepared.raw()))
@@ -66,30 +66,30 @@ def test_each_signer_on_a_separate_machine(action):
 
 def test_review_says_what_will_happen():
     ops = operations()
-    update, change, revoke = (ops[k].review() for k in ("atualizar", "trocar_chave", "revogar"))
+    update, change, revoke = (ops[k].review() for k in ("update", "change_key", "revoke"))
     assert (update.signer, update.doc_hash, update.dao_key) == ("dao", DOC, DAO.public_key)
     assert (change.signer, change.dao_key, change.registrar_key) == (
-        "registrador", STRANGER.public_key, REGISTRAR.public_key)
-    assert (revoke.signer, revoke.revocation_code, revoke.asset) == ("registrador", 4, RECORD.asset)
+        "registrar", STRANGER.public_key, REGISTRAR.public_key)
+    assert (revoke.signer, revoke.revocation_code, revoke.asset) == ("registrar", 4, RECORD.asset)
 
 
 def test_registrar_updates_without_waiting():
     by_dao = prepare_update(TESTNET, RECORD, DOC, coin())
     by_registrar = prepare_update(TESTNET, RECORD, DOC, coin(), by_registrar=True)
     assert [p._parsed.vin[0].sequence for p in (by_dao, by_registrar)] == [DELAY_BLOCKS, 0xFFFFFFFF]
-    assert by_registrar.sign(REGISTRAR).missing == ["taxa"]
+    assert by_registrar.sign(REGISTRAR).missing == ["fee"]
     assert RECORD.dao_can_update_at == 100 + DELAY_BLOCKS
 
 
 @pytest.mark.parametrize("action", SIGNERS)
 def test_wrong_key_signs_nothing(action):
-    with pytest.raises(ValueError, match="não assina nada"):
+    with pytest.raises(ValueError, match="signs nothing"):
         operations()[action].sign(STRANGER)
 
 
 def test_dao_cannot_sign_for_the_registrar():
-    for action in ("trocar_chave", "revogar"):
-        with pytest.raises(ValueError, match="não assina nada"):
+    for action in ("change_key", "revoke"):
+        with pytest.raises(ValueError, match="signs nothing"):
             operations()[action].sign(DAO)
 
 
@@ -131,7 +131,7 @@ TAMPERING = {
 
 @pytest.mark.parametrize("name", TAMPERING)
 def test_signer_refuses_a_changed_update(name):
-    bad = tampered(operations()["atualizar"], TAMPERING[name])
+    bad = tampered(operations()["update"], TAMPERING[name])
     for key in (DAO, PAYER):
         with pytest.raises(ReviewError):
             bad.sign(key)
@@ -144,7 +144,7 @@ def test_signer_refuses_a_changed_registration():
     def reissuable(tx):
         tx.vin[0].asset_issuance.token_commitment = 1
 
-    prepared = operations()["registrar"]
+    prepared = operations()["register"]
     bad = [tampered(prepared, change) for change in (two_units, reissuable, _steal_change, _raise_fee)]
     bad += [replace(prepared, dao_key=STRANGER.public_key), replace(prepared, registrar_key=STRANGER.public_key),
             replace(prepared, asset="ab" * 32)]
@@ -154,15 +154,15 @@ def test_signer_refuses_a_changed_registration():
 
 
 def test_changed_after_signing_is_refused():
-    signed = operations()["atualizar"].sign(DAO).sign(PAYER)
+    signed = operations()["update"].sign(DAO).sign(PAYER)
     other = prepare_update(TESTNET, RECORD, "33" * 32, coin())
-    with pytest.raises(ValueError, match="não confere"):
+    with pytest.raises(ValueError, match="does not match"):
         replace(signed, tx=other.tx).raw()
 
 
 @pytest.mark.parametrize("bad_coin,message", [
-    (coin(sats=500), "pequena demais"),
-    (coin(sats=600), "ao menos"),
+    (coin(sats=500), "too small"),
+    (coin(sats=600), "at least"),
     (Coin("dd" * 32, 1, "5120" + PAYER.public_key, 10_000), "P2WPKH"),
 ])
 def test_bad_fee_coin(bad_coin, message):
@@ -171,9 +171,9 @@ def test_bad_fee_coin(bad_coin, message):
 
 
 def test_stale_or_revoked_record():
-    with pytest.raises(ValueError, match="mais nova"):
+    with pytest.raises(ValueError, match="newer"):
         prepare_revocation(TESTNET, replace(RECORD, pending=True), 4, coin())
-    with pytest.raises(ValueError, match="revogado"):
+    with pytest.raises(ValueError, match="revoked"):
         prepare_update(TESTNET, replace(RECORD, revocation_code=4), DOC, coin())
 
 
@@ -196,7 +196,7 @@ def test_asset_registry_contract_changes_the_asset():
 def test_mainnet_is_blocked():
     with pytest.raises(ValueError, match="mainnet"):
         replace(TESTNET, hrp="ex")
-    data = json.loads(operations()["atualizar"].to_json())
+    data = json.loads(operations()["update"].to_json())
     data["network"]["genesis"] = "1466275836220db2944ca059a3a10ef6fd2ea684b0688d2c379296888a206003"
     with pytest.raises(ValueError, match="mainnet"):
         Prepared.from_json(json.dumps(data))
@@ -209,4 +209,4 @@ def test_key_does_not_leak():
     assert secret.hex() not in repr(key) + str(key)
     with pytest.raises(TypeError):
         pickle.dumps(key)
-    assert secret.hex() not in operations()["atualizar"].to_json()
+    assert secret.hex() not in operations()["update"].to_json()

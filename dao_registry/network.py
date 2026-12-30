@@ -15,7 +15,7 @@ class Network:
 
     def __post_init__(self) -> None:
         if self.hrp == "ex" or self.genesis == _MAINNET_GENESIS or self.lbtc == _MAINNET_LBTC:
-            raise ValueError("a mainnet da Liquid está bloqueada até a auditoria do contrato")
+            raise ValueError("Liquid mainnet is blocked until the contract is audited")
 
 
 TESTNET = Network(

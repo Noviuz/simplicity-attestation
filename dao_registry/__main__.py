@@ -1,16 +1,16 @@
-"""Sign on your own machine: python -m dao_registry {key,login,sign}.
+"""Sign on your own machine: dao-registry {new-key,key,login,sign}.
 
 The key comes from a file only its owner can read, or from a hidden prompt,
 never from the command line.
 """
 
 import argparse
+import os
 import stat
 import sys
 from getpass import getpass
 from pathlib import Path
 
-from .contract import ToolError
 from .keys import Key
 from .login import prove
 from .network import TESTNET
@@ -24,22 +24,41 @@ class Refused(Exception):
 
 def _key(path: str | None) -> Key:
     if path is None:
-        text = getpass("Chave privada (hex): ")
+        text = getpass("Private key (hex): ")
     else:
         file = Path(path)
-        if file.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-            raise Refused(f"outros usuários podem ler {path}. Rode: chmod 600 {path}")
+        # Windows has no such permission bits: there the folder protects the file.
+        if os.name == "posix" and file.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            raise Refused(f"other users can read {path}. Run: chmod 600 {path}")
         text = file.read_text()
     try:
         return Key(text.strip())
     except Exception:
-        raise Refused("a chave precisa ter 64 caracteres hexadecimais") from None
+        raise Refused("the key must have 64 hex characters") from None
+
+
+def _print_public(key: Key) -> None:
+    print(f"public key: {key.sec.hex()}")
+    print(f"fee address ({TESTNET.name}): {key.address(TESTNET)}")
+
+
+def _new_key(args: argparse.Namespace) -> None:
+    secret = os.urandom(32)
+    key = Key(secret)
+    try:
+        # O_EXCL refuses an existing file or link, so a key in use is never lost.
+        target = os.open(args.file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise Refused(f"{args.file} already exists and was not changed. Choose another name") from None
+    with os.fdopen(target, "w") as file:
+        file.write(secret.hex() + "\n")
+    print(f"private key saved in: {args.file}")
+    _print_public(key)
+    print("Keep a copy of the file in a safe place that is offline, and never send it to anyone.")
 
 
 def _show_key(args: argparse.Namespace) -> None:
-    key = _key(args.key_file)
-    print(f"chave pública: {key.sec.hex()}")
-    print(f"endereço para a taxa ({TESTNET.name}): {key.address(TESTNET)}")
+    _print_public(_key(args.key_file))
 
 
 def _login(args: argparse.Namespace) -> None:
@@ -53,49 +72,53 @@ def _sign(args: argparse.Namespace) -> None:
     review = prepared.review()
     if review.doc_hash is not None:
         if args.document is None:
-            raise Refused("este pedido publica um documento. Informe o arquivo com --document")
+            raise Refused("this request publishes a document. Give its file with --document")
         if document_hash(Path(args.document).read_bytes()) != review.doc_hash:
-            raise Refused("o documento não é o que este pedido publica")
+            raise Refused("the document is not the one this request publishes")
     for label, value in (
-        ("operação", review.action), ("registro (asset)", review.asset), ("chave da DAO", review.dao_key),
-        ("chave do registrador", review.registrar_key), ("documento (sha256)", review.doc_hash),
-        ("código da revogação", review.revocation_code), ("taxa (sats)", review.fee_sats),
-        ("troco (sats)", review.change_sats),
+        ("operation", review.action), ("record (asset)", review.asset), ("DAO key", review.dao_key),
+        ("registrar key", review.registrar_key), ("document (sha256)", review.doc_hash),
+        ("revocation code", review.revocation_code), ("fee (sats)", review.fee_sats),
+        ("change (sats)", review.change_sats),
     ):
         if value is not None:
             print(f"{label}: {value}")
-    if not args.yes and input("Assinar? [s/N] ").strip().lower() not in ("s", "sim", "y", "yes"):
-        raise Refused("nada foi assinado")
+    if not args.yes and input("Sign? [y/N] ").strip().lower() not in ("y", "yes"):
+        raise Refused("nothing was signed")
     signed = prepared.sign(_key(args.key_file))
     target = path.with_name(path.stem + ".signed.json")
     target.write_text(signed.to_json())
-    print(f"assinado: {target}")
+    print(f"signed: {target}")
     if signed.missing:
-        print("ainda falta assinar: " + ", ".join(signed.missing))
+        print("still has to sign: " + ", ".join(signed.missing))
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m dao_registry", description="Registro de DAOs (testnet)")
-    commands = parser.add_subparsers(required=True)
+    parser = argparse.ArgumentParser(prog="dao-registry", description="DAO registry on Liquid (testnet only)")
+    commands = parser.add_subparsers(required=True, metavar="command")
     for name, run, text in (
-        ("key", _show_key, "mostra a chave pública e o endereço"),
-        ("login", _login, "assina um desafio de login"),
-        ("sign", _sign, "confere e assina um pedido"),
+        ("new-key", _new_key, "create a key in a new file"),
+        ("key", _show_key, "show the public key and the fee address"),
+        ("login", _login, "sign a login text"),
+        ("sign", _sign, "check a request and sign it"),
     ):
-        command = commands.add_parser(name, help=text)
+        command = commands.add_parser(name, help=text, description=text.capitalize() + ".")
         command.set_defaults(run=run)
-        command.add_argument("--key-file", help="arquivo com a chave, legível só por você")
+        if name == "new-key":
+            command.add_argument("file", help="file to create, for example my.key")
+            continue
+        command.add_argument("--key-file", help="file with the key, readable only by you")
         if name == "login":
-            command.add_argument("challenge", help="arquivo com o desafio, exatamente como recebido")
+            command.add_argument("challenge", help="file with the login text, exactly as received")
         if name == "sign":
-            command.add_argument("--document", help="documento que o pedido publica")
-            command.add_argument("--yes", action="store_true", help="não perguntar antes de assinar")
-            command.add_argument("request", help="pedido baixado do registro")
+            command.add_argument("--document", help="document the request publishes")
+            command.add_argument("--yes", action="store_true", help="do not ask before signing")
+            command.add_argument("request", help="request file downloaded from the registry")
     args = parser.parse_args(argv)
     try:
         args.run(args)
-    except (Refused, ToolError, OSError, ValueError, TypeError, KeyError) as e:
-        print(f"recusado: {e}", file=sys.stderr)
+    except (Refused, RuntimeError, OSError, ValueError, TypeError, KeyError) as e:
+        print(f"refused: {e}", file=sys.stderr)
         return 1
     return 0
 

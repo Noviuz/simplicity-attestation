@@ -74,7 +74,7 @@ class NotConfirmed(Exception):
 def document_hash(document: bytes) -> str:
     """Hash that goes on the chain. Up to 256 KiB, so that it is also the IPFS content ID."""
     if len(document) > 256 * 1024:
-        raise ValueError("o documento passa de 256 KiB")
+        raise ValueError("the document is larger than 256 KiB")
     return hashlib.sha256(document).hexdigest()
 
 
@@ -90,7 +90,7 @@ def _require(ok: object, reason: str) -> None:
 
 
 def _event(tx: dict) -> tuple[str, bytes]:
-    _require(len(tx["vout"]) > 1, "sem evento")
+    _require(len(tx["vout"]) > 1, "no event")
     try:
         return c.parse_event(tx["vout"][1]["scriptpubkey"])
     except ValueError as e:
@@ -124,24 +124,24 @@ def locate(asset: str, registrars: Mapping[str, str], chain: Chain, min_confirma
     txid = where["txid"]
     tx = chain.tx(txid)
     if not confirmed(tx):
-        raise NotConfirmed("registro ainda sem confirmações suficientes")
+        raise NotConfirmed("not enough confirmations yet")
 
     vin = tx["vin"][where["vin"]]
     issued = vin["issuance"]
-    _require(issued["asset_id"] == asset, "emissão de outro ativo")
-    _require(not issued["is_reissuance"], "ativo reemitido")
-    _require(issued.get("assetamount") == 1, "o NFT precisa ter 1 unidade explícita")
+    _require(issued["asset_id"] == asset, "issuance of another asset")
+    _require(not issued["is_reissuance"], "reissued asset")
+    _require(issued.get("assetamount") == 1, "the NFT must have 1 explicit unit")
     _require(not issued.get("tokenamount") and not issued.get("tokenamountcommitment"),
-             "o NFT permite reemissão")
+             "the NFT can be reissued")
     wallet = vin["prevout"]["scriptpubkey"]
-    _require(wallet in registrars, "emitido por carteira não reconhecida")
+    _require(wallet in registrars, "issued by a wallet that is not recognized")
 
     kind, data = _event(tx)
-    _require(kind == c.REGISTER, "sem evento de registro")
+    _require(kind == c.REGISTER, "no registration event")
     record = Record(asset, txid, height(tx), 1, data[:32].hex(), data[32:].hex(), registrars[wallet],
                     history=((txid, kind, data.hex()),))
     script = _script(record.dao_key, record.registrar_key)
-    _require(_holds_nft(tx["vout"][0], asset, script), "o NFT não entrou no contrato")
+    _require(_holds_nft(tx["vout"][0], asset, script), "the NFT did not enter the contract")
 
     while (spend := chain.outspend(record.txid, 0))["spent"]:
         tx = chain.tx(spend["txid"])
@@ -151,7 +151,7 @@ def locate(asset: str, registrars: Mapping[str, str], chain: Chain, min_confirma
         record = replace(record, txid=spend["txid"], height=height(tx),
                          history=(*record.history, (spend["txid"], kind, data.hex())))
         if kind == c.REVOKE:
-            _require(_holds_nft(tx["vout"][1], asset), "revogação sem queimar o NFT")
+            _require(_holds_nft(tx["vout"][1], asset), "revocation without burning the NFT")
             return replace(record, revocation_code=data[0])
         if kind == c.UPDATE:
             record = replace(record, doc_hash=data.hex(), version=record.version + 1)
@@ -159,18 +159,16 @@ def locate(asset: str, registrars: Mapping[str, str], chain: Chain, min_confirma
             record = replace(record, dao_key=data[:32].hex(), registrar_key=data[32:].hex())
             script = _script(record.dao_key, record.registrar_key)
         else:
-            raise InvalidRecord("registro repetido")
-        _require(_holds_nft(tx["vout"][0], asset, script), "o NFT saiu do contrato")
+            raise InvalidRecord("repeated registration")
+        _require(_holds_nft(tx["vout"][0], asset, script), "the NFT left the contract")
     return record
 
 
 def _script(dao_key: str, registrar_key: str) -> str:
     try:
         return c.record_contract(dao_key, registrar_key).script
-    except c.ToolError:
-        raise
-    except Exception as e:
-        raise InvalidRecord("chave inválida no evento") from e
+    except ValueError as e:
+        raise InvalidRecord(f"invalid key in the event: {e}") from e
 
 
 def verify(
@@ -187,25 +185,25 @@ def verify(
     """
     sources = list(chains) if isinstance(chains, Sequence) else [chains]
     if not sources:
-        return Result(State.UNKNOWN, "nenhuma fonte de dados")
+        return Result(State.UNKNOWN, "no data source")
     if min_confirmations < 1:
-        return Result(State.UNKNOWN, "a verificação exige ao menos 1 confirmação")
+        return Result(State.UNKNOWN, "verification needs at least 1 confirmation")
     results = [_from_chain(asset, registrars, chain, min_confirmations) for chain in sources]
     first = results[0]
     for other in results:
         if other.state is State.UNKNOWN:
             return other
         if (other.state, other.record) != (first.state, first.record):
-            return Result(State.UNKNOWN, "as fontes de dados divergem")
+            return Result(State.UNKNOWN, "the data sources disagree")
     if first.state is not State.ACTIVE or first.record is None:
         return first
     try:
         document = fetch_document(first.record.doc_hash)
         matches = hashlib.sha256(document).hexdigest() == first.record.doc_hash
     except Exception as e:
-        return replace(first, state=State.UNKNOWN, reason=f"documento indisponível: {type(e).__name__}: {e}")
+        return replace(first, state=State.UNKNOWN, reason=f"document unavailable: {type(e).__name__}: {e}")
     if not matches:
-        return replace(first, state=State.UNKNOWN, reason="o documento não corresponde ao hash")
+        return replace(first, state=State.UNKNOWN, reason="the document does not match the hash")
     return first
 
 
@@ -217,5 +215,5 @@ def _from_chain(asset: str, registrars: Mapping[str, str], chain: Chain, min_con
     except Exception as e:  # a failing source must never look like a verdict
         return Result(State.UNKNOWN, f"{type(e).__name__}: {e}")
     if record.revoked:
-        return Result(State.REVOKED, "revogada pelo registrador", record)
+        return Result(State.REVOKED, "revoked by the registrar", record)
     return Result(State.ACTIVE, "", record)

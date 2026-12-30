@@ -54,10 +54,10 @@ def tx_hash(tx: LTransaction, spent: list[Spent]) -> bytes:
     if any(i.has_issuance or i.is_pegin for i in tx.vin) or any(
         o.is_blinded or not isinstance(o.value, int) or len(o.asset) != 32 for o in tx.vout
     ):
-        raise ValueError("só transações explícitas, sem emissão nem peg-in")
+        raise ValueError("only explicit transactions, without issuance or peg-in")
     n, m, empty = len(tx.vin), len(tx.vout), _sha(b"")
     if len(spent) != n:
-        raise ValueError("falta a saída gasta de algum input")
+        raise ValueError("the output spent by some input is missing")
     inputs = _sha(
         _sha(b"".join(b"\0" + i.txid[::-1] + struct.pack(">I", i.vout) for i in tx.vin))
         + _sha(b"".join(struct.pack(">I", i.sequence) for i in tx.vin))

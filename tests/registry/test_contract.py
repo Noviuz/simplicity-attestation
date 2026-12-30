@@ -33,6 +33,22 @@ PAYER_SCRIPT = "5120" + STRANGER.public_key
 AWAY = r.address(PAYER_SCRIPT, "ex")
 
 
+@pytest.mark.parametrize("n", range(8))
+def test_cmr_and_size_match_the_tool(n):
+    """The signer computes both without hal-simplicity."""
+    dao, registrar = (Key(os.urandom(32)).public_key for _ in range(2))
+    contract = r.record_contract(dao, registrar)
+    assert contract.cmr == r.hal("info", contract.program)["cmr"]
+    for dao_path in (True, False):
+        assert len(r.pruned_program(dao, registrar, dao_path)) == 2 * r.PRUNED_SIZE[dao_path]
+
+
+def test_equal_keys_are_refused():
+    """The network rejects that program, so the NFT would be stuck forever."""
+    with pytest.raises(ValueError, match="different keys"):
+        r.record_contract(DAO.public_key, DAO.public_key)
+
+
 def out(address, asset, units):
     return {"address": address, "asset": asset, "amount": units / 1e8}
 

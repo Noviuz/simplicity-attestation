@@ -20,6 +20,7 @@ from embit import bech32, ec  # type: ignore[import-untyped]
 from embit.liquid.transaction import LTransaction  # type: ignore[import-untyped]
 from embit.util import secp256k1  # type: ignore[import-untyped]
 
+from .cmr import record_cmr
 from .keys import Key
 from .network import TESTNET
 from .transaction import INTERNAL_KEY, Spent, sig_all_hash, tagged, tap_leaf
@@ -28,6 +29,7 @@ PLACEHOLDERS = tuple(hashlib.sha256(name).hexdigest() for name in (b"DAO_KEY", b
 DELAY_BLOCKS = 1440  # about one day; also written in dao_record.simf
 MAGIC = "53415302"  # "SAS", version 2
 REGISTER, UPDATE, CHANGE_KEYS, REVOKE = "01", "02", "03", "04"
+PRUNED_SIZE = {True: 1894, False: 177}  # bytes of pruned_program, by dao_path
 _EVENT_SIZE = {REGISTER: 64, UPDATE: 32, CHANGE_KEYS: 64, REVOKE: 1}
 
 
@@ -75,7 +77,7 @@ def _replace_word(program: bytes, old: str, new: str) -> bytes:
     bits = "".join(f"{b:08b}" for b in program)
     before, after = (f"{int(x, 16):0256b}" for x in (old, new))
     if bits.count(before) != 1:
-        raise ValueError("a constante precisa aparecer uma única vez no programa")
+        raise ValueError("the constant must appear exactly once in the program")
     return _to_bytes(bits.replace(before, after))
 
 
@@ -86,25 +88,29 @@ def _to_bytes(bits: str) -> bytes:
 
 def _check_key(key: str) -> None:
     if len(key) != 64:
-        raise ValueError("a chave pública precisa ter 32 bytes em hexadecimal")
-    # Raises for a value that is not on the curve: nobody could ever sign with it.
-    ec.PublicKey.from_xonly(bytes.fromhex(key)).sec()
+        raise ValueError("the public key must be 32 bytes in hex")
+    try:
+        ec.PublicKey.from_xonly(bytes.fromhex(key)).sec()
+    except Exception:  # not on the curve: nobody could ever sign with it
+        raise ValueError("this is not a valid public key") from None
 
 
 @cache
 def record_contract(dao_key: str, registrar_key: str) -> Contract:
+    if dao_key == registrar_key:
+        # The network refuses a program with a repeated part: the NFT would be stuck.
+        raise ValueError("the DAO and the registrar must have different keys")
     program = base64.b64decode(Path(__file__).with_name("dao_record.b64").read_text())
     for old, new in zip(PLACEHOLDERS, (dao_key, registrar_key)):
         _check_key(new)
         program = _replace_word(program, old, new)
-    encoded = base64.b64encode(program).decode()
-    cmr = hal("info", encoded)["cmr"]
-    return Contract(encoded, cmr, *_taproot(cmr))
+    cmr = record_cmr(dao_key, registrar_key)
+    return Contract(base64.b64encode(program).decode(), cmr, *_taproot(cmr))
 
 
 def address(script: str, hrp: str) -> str:
     if not script.startswith("5120") or len(script) != 68:
-        raise ValueError("não é um endereço Taproot")
+        raise ValueError("not a Taproot address")
     return str(bech32.encode(hrp, 1, bytes.fromhex(script[4:])))
 
 
@@ -114,7 +120,7 @@ def address(script: str, hrp: str) -> str:
 def _event(kind: str, *data: str) -> str:
     payload = MAGIC + kind + "".join(data)
     if len(bytes.fromhex(payload)) != 5 + _EVENT_SIZE[kind]:
-        raise ValueError("dados do evento com tamanho errado")
+        raise ValueError("event data has the wrong size")
     return payload
 
 
@@ -132,7 +138,7 @@ def change_keys_event(dao_key: str, registrar_key: str) -> str:
 
 def revoke_event(code: int) -> str:
     if not 0 <= code <= 255:
-        raise ValueError("o código de revogação vai de 0 a 255")
+        raise ValueError("the revocation code goes from 0 to 255")
     return _event(REVOKE, f"{code:02x}")
 
 
@@ -145,13 +151,13 @@ def parse_event(script: str) -> tuple[str, bytes]:
     """(type, data) of an event scriptPubKey. ValueError if it is anything else."""
     raw = bytes.fromhex(script)
     if len(raw) < 2 or raw[0] != 0x6A or not raw[1] == len(raw) - 2 <= 75:
-        raise ValueError("sem evento")
+        raise ValueError("no event")
     payload = raw[2:]
     if payload[:4].hex() != MAGIC or len(payload) < 6:
-        raise ValueError("evento de outro protocolo")
+        raise ValueError("event of another protocol")
     kind, data = payload[4:5].hex(), payload[5:]
     if _EVENT_SIZE.get(kind) != len(data):
-        raise ValueError("evento malformado")
+        raise ValueError("malformed event")
     return kind, data
 
 
@@ -204,6 +210,6 @@ def pruned_program(dao_key: str, registrar_key: str, dao_path: bool) -> str:
     done = hal("pset", "finalize", "--elementsregtest", pset, "0", contract.program, witness)["pset"]
     stack = extract(done).vin[0].witness.script_witness.items
     if len(stack) != 4 or stack[2].hex() != contract.cmr or stack[3].hex() != contract.control_block:
-        raise ToolError("formato inesperado na transação finalizada pelo hal-simplicity")
+        raise ToolError("unexpected format in the transaction finalized by hal-simplicity")
     return _replace_word(stack[1], _DUMMY.public_key, dao_key if dao_path else registrar_key).hex()
 

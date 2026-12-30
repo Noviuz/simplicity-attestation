@@ -26,6 +26,7 @@ from dao_registry import (
     verify,
 )
 from dao_registry import contract as c
+from dao_registry.contract import pruned_program
 from dao_registry.transaction import coin_hash
 
 try:
@@ -99,7 +100,8 @@ def forced(prepared, signer, payer, outputs=None):
     p = replace(prepared, tx=tx.serialize().hex())
     digest = coin_hash(p._parsed, 1, p._spent[1])
     p = replace(p, coin_sig=payer.ecdsa(digest).hex(), coin_key=payer.sec.hex())
-    return p._assemble(signer.schnorr(p._contract_hash), D2).serialize().hex()
+    program = pruned_program(p.dao_key, p.registrar_key, p.by_dao)
+    return p._assemble(signer.schnorr(p._contract_hash), D2, program).serialize().hex()
 
 
 def test_full_life_cycle():
@@ -250,7 +252,7 @@ def test_reissuable_nft_is_invalid():
     issued = n.rpc("issueasset", "0.00000001", "0.00000001", "false")
     n.mine(2)
     result = verify(issued["asset"], {key().script: key().public_key}, CHAIN, DOCS.__getitem__)
-    assert (result.state, result.reason) == (State.INVALID, "o NFT permite reemissão")
+    assert (result.state, result.reason) == (State.INVALID, "the NFT can be reissued")
 
 
 def test_node_offline_is_unknown(monkeypatch):
